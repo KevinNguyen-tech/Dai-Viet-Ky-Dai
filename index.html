@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Cờ Tướng - Xiangqi</title>
+<style>
+  :root {
+    --board-bg: #f5deb3;
+    --line-color: #8b4513;
+    --red: #c0392b;
+    --black: #2c3e50;
+    --highlight: rgba(255, 215, 0, 0.45);
+    --selected: rgba(46, 204, 113, 0.5);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+    color: #eee;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 12px;
+  }
+  h1 { margin: 8px 0; font-size: 1.6rem; letter-spacing: 1px; }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: center;
+    margin: 10px 0;
+  }
+  button {
+    background: #34495e;
+    color: #fff;
+    border: none;
+    padding: 8px 14px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 0.95rem;
+  }
+  button:hover { background: #2c3e50; }
+  button.active { background: #27ae60; }
+  #status {
+    margin: 6px 0 12px;
+    font-weight: 600;
+    min-height: 1.4em;
+    text-align: center;
+  }
+  .board-container {
+    position: relative;
+    background: var(--board-bg);
+    border: 12px solid #5d4037;
+    border-radius: 8px;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.45);
+    max-width: 100%;
+  }
+  canvas {
+    display: block;
+    touch-action: none;
+  }
+  .info {
+    margin-top: 14px;
+    font-size: 0.85rem;
+    color: #bbb;
+    text-align: center;
+    max-width: 420px;
+  }
+</style>
+</head>
+<body>
+  <h1>棋 Cờ Tướng 棋</h1>
+  <div class="controls">
+    <button id="btnNew">Ván mới</button>
+    <button id="btnUndo">Hoàn tác</button>
+    <button id="btnSound" class="active">Âm thanh: Bật</button>
+    <button id="btnMusic">Nhạc nền: Tắt</button>
+  </div>
+  <div id="status">Lượt của Đỏ</div>
+  <div class="board-container">
+    <canvas id="board" width="450" height="500"></canvas>
+  </div>
+  <div class="info">
+    Chạm quân rồi chạm ô muốn đi. Hỗ trợ chơi 2 người trên cùng máy.<br>
+    Âm thanh & nhạc nền dùng Web Audio API (không cần file ngoài).
+  </div>
+
+<script>
+const COLS = 9;
+const ROWS = 10;
+const CELL = 50;
+const OFFSET_X = 25;
+const OFFSET_Y = 25;
+
+const canvas = document.getElementById('board');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+
+// Piece definitions: type, color ('r' or 'b'), unicode
+const PIECES = {
+  rK: { name: '帥', color: 'r' }, rA: { name: '仕', color: 'r' }, rB: { name: '相', color: 'r' },
+  rN: { name: '傌', color: 'r' }, rR: { name: '俥', color: 'r' }, rC: { name: '炮', color: 'r' },
+  rP: { name: '兵', color: 'r' },
+  bK: { name: '將', color: 'b' }, bA: { name: '士', color: 'b' }, bB: { name: '象', color: 'b' },
+  bN: { name: '馬', color: 'b' }, bR: { name: '車', color: 'b' }, bC: { name: '砲', color: 'b' },
+  bP: { name: '卒', color: 'b' },
+};
+
+let board = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
+let turn = 'r';
+let selected = null;
+let history = [];
+let soundOn = true;
+let musicOn = false;
+let audioCtx = null;
+let musicNodes = [];
+
+function initBoard() {
+  board = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
+  // Black (top)
+  const black = ['bR','bN','bB','bA','bK','bA','bB','bN','bR'];
+  black.forEach((p, c) => board[0][c] = p);
+  board[2][1] = 'bC'; board[2][7] = 'bC';
+  board[3][0] = 'bP'; board[3][2] = 'bP'; board[3][4] = 'bP'; board[3][6] = 'bP'; board[3][8] = 'bP';
+  // Red (bottom)
+  const red = ['rR','rN','rB','rA','rK','rA','rB','rN','rR'];
+  red.forEach((p, c) => board[9][c] = p);
+  board[7][1] = 'rC'; board[7][7] = 'rC';
+  board[6][0] = 'rP'; board[6][2] = 'rP'; board[6][4] = 'rP'; board[6][6] = 'rP'; board[6][8] = 'rP';
+  turn = 'r';
+  selected = null;
+  history = [];
+  updateStatus();
+  draw();
+}
+
+function pos(r, c) {
+  return { x: OFFSET_X + c * CELL, y: OFFSET_Y + r * CELL };
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  // Board background already via container
+  ctx.strokeStyle = '#8b4513';
+  ctx.lineWidth = 1.5;
+
+  // Horizontal lines
+  for (let r = 0; r < ROWS; r++) {
+    ctx.beginPath();
+    ctx.moveTo(OFFSET_X, OFFSET_Y + r * CELL);
+    ctx.lineTo(OFFSET_X + (COLS-1)*CELL, OFFSET_Y + r * CELL);
+    ctx.stroke();
+  }
+  // Vertical lines (with river gap)
+  for (let c = 0; c < COLS; c++) {
+    ctx.beginPath();
+    ctx.moveTo(OFFSET_X + c * CELL, OFFSET_Y);
+    ctx.lineTo(OFFSET_X + c * CELL, OFFSET_Y + 4 * CELL);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(OFFSET_X + c * CELL, OFFSET_Y + 5 * CELL);
+    ctx.lineTo(OFFSET_X + c * CELL, OFFSET_Y + 9 * CELL);
+    ctx.stroke();
+  }
+  // Palace diagonals
+  drawPalace(0, 3);
+  drawPalace(7, 3);
+  // River text
+  ctx.fillStyle = '#8b4513';
+  ctx.font = 'bold 22px serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('楚 河', OFFSET_X + 2*CELL, OFFSET_Y + 4.6*CELL);
+  ctx.fillText('漢 界', OFFSET_X + 6*CELL, OFFSET_Y + 4.6*CELL);
+
+  // Highlight selected & legal moves
+  if (selected) {
+    const { r, c } = selected;
+    ctx.fillStyle = 'rgba(46,204,113,0.45)';
+    const p = pos(r, c);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 22, 0, Math.PI*2);
+    ctx.fill();
+    getLegalMoves(r, c).forEach(m => {
+      const mp = pos(m.r, m.c);
+      ctx.fillStyle = board[m.r][m.c] ? 'rgba(231,76,60,0.5)' : 'rgba(255,215,0,0.45)';
+      ctx.beginPath();
+      ctx.arc(mp.x, mp.y, 16, 0, Math.PI*2);
+      ctx.fill();
+    });
+  }
+
+  // Pieces
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const pc = board[r][c];
+      if (!pc) continue;
+      const info = PIECES[pc];
+      const p = pos(r, c);
+      // Circle
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 20, 0, Math.PI*2);
+      ctx.fillStyle = '#fff8e1';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = info.color === 'r' ? '#c0392b' : '#2c3e50';
+      ctx.stroke();
+      // Character
+      ctx.fillStyle = info.color === 'r' ? '#c0392b' : '#2c3e50';
+      ctx.font = 'bold 22px "KaiTi", "STKaiti", "SimKai", serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(info.name, p.x, p.y + 1);
+    }
+  }
+}
+
+function drawPalace(startR, startC) {
+  ctx.beginPath();
+  ctx.moveTo(OFFSET_X + startC*CELL, OFFSET_Y + startR*CELL);
+  ctx.lineTo(OFFSET_X + (startC+2)*CELL, OFFSET_Y + (startR+2)*CELL);
+  ctx.moveTo(OFFSET_X + (startC+2)*CELL, OFFSET_Y + startR*CELL);
+  ctx.lineTo(OFFSET_X + startC*CELL, OFFSET_Y + (startR+2)*CELL);
+  ctx.stroke();
+}
+
+function inPalace(r, c, color) {
+  if (c < 3 || c > 5) return false;
+  if (color === 'r') return r >= 7 && r <= 9;
+  return r >= 0 && r <= 2;
+}
+
+function crossedRiver(r, color) {
+  return color === 'r' ? r <= 4 : r >= 5;
+}
+
+function isValidMove(fromR, fromC, toR, toC) {
+  if (toR < 0 || toR >= ROWS || toC < 0 || toC >= COLS) return false;
+  const piece = board[fromR][fromC];
+  if (!piece) return false;
+  const color = piece[0];
+  const type = piece[1];
+  const target = board[toR][toC];
+  if (target && target[0] === color) return false;
+
+  const dr = toR - fromR;
+  const dc = toC - fromC;
+
+  switch (type) {
+    case 'K': // General
+      if (!inPalace(toR, toC, color)) return false;
+      if (Math.abs(dr) + Math.abs(dc) !== 1) return false;
+      // Flying general
+      if (fromC === toC) {
+        let min = Math.min(fromR, toR), max = Math.max(fromR, toR);
+        let clear = true;
+        for (let r = min+1; r < max; r++) if (board[r][fromC]) clear = false;
+        if (clear) {
+          const other = color === 'r' ? 'bK' : 'rK';
+          for (let r = 0; r < ROWS; r++) if (board[r][fromC] === other) return false;
+        }
+      }
+      return true;
+    case 'A': // Advisor
+      if (!inPalace(toR, toC, color)) return false;
+      return Math.abs(dr) === 1 && Math.abs(dc) === 1;
+    case 'B': // Elephant
+      if (Math.abs(dr) !== 2 || Math.abs(dc) !== 2) return false;
+      if (color === 'r' && toR < 5) return false;
+      if (color === 'b' && toR > 4) return false;
+      // Eye blocked
+      const midR = fromR + dr/2, midC = fromC + dc/2;
+      return !board[midR][midC];
+    case 'N': // Horse
+      if (!((Math.abs(dr)===2 && Math.abs(dc)===1) || (Math.abs(dr)===1 && Math.abs(dc)===2))) return false;
+      const blockR = fromR + (Math.abs(dr)===2 ? dr/2 : 0);
+      const blockC = fromC + (Math.abs(dc)===2 ? dc/2 : 0);
+      return !board[blockR][blockC];
+    case 'R': // Chariot
+      if (dr !== 0 && dc !== 0) return false;
+      return isPathClear(fromR, fromC, toR, toC);
+    case 'C': // Cannon
+      if (dr !== 0 && dc !== 0) return false;
+      const count = countBetween(fromR, fromC, toR, toC);
+      if (!target) return count === 0;
+      return count === 1;
+    case 'P': // Pawn/Soldier
+      const forward = color === 'r' ? -1 : 1;
+      if (crossedRiver(fromR, color)) {
+        if (dr === forward && dc === 0) return true;
+        if (dr === 0 && Math.abs(dc) === 1) return true;
+      } else {
+        return dr === forward && dc === 0;
+      }
+      return false;
+  }
+  return false;
+}
+
+function isPathClear(r1, c1, r2, c2) {
+  const dr = Math.sign(r2 - r1), dc = Math.sign(c2 - c1);
+  let r = r1 + dr, c = c1 + dc;
+  while (r !== r2 || c !== c2) {
+    if (board[r][c]) return false;
+    r += dr; c += dc;
+  }
+  return true;
+}
+
+function countBetween(r1, c1, r2, c2) {
+  const dr = Math.sign(r2 - r1), dc = Math.sign(c2 - c1);
+  let count = 0;
+  let r = r1 + dr, c = c1 + dc;
+  while (r !== r2 || c !== c2) {
+    if (board[r][c]) count++;
+    r += dr; c += dc;
+  }
+  return count;
+}
+
+function getLegalMoves(r, c) {
+  const moves = [];
+  for (let nr = 0; nr < ROWS; nr++) {
+    for (let nc = 0; nc < COLS; nc++) {
+      if (isValidMove(r, c, nr, nc)) {
+        // Simulate to avoid self-check
+        const captured = board[nr][nc];
+        board[nr][nc] = board[r][c];
+        board[r][c] = null;
+        const safe = !isKingInCheck(board[nr][nc][0]);
+        board[r][c] = board[nr][nc];
+        board[nr][nc] = captured;
+        if (safe) moves.push({ r: nr, c: nc });
+      }
+    }
+  }
+  return moves;
+}
+
+function findKing(color) {
+  const k = color + 'K';
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      if (board[r][c] === k) return { r, c };
+  return null;
+}
+
+function isKingInCheck(color) {
+  const king = findKing(color);
+  if (!king) return true;
+  const opp = color === 'r' ? 'b' : 'r';
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const p = board[r][c];
+      if (p && p[0] === opp && isValidMove(r, c, king.r, king.c)) return true;
+    }
+  }
+  return false;
+}
+
+function hasAnyMove(color) {
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (board[r][c] && board[r][c][0] === color && getLegalMoves(r, c).length > 0)
+        return true;
+    }
+  }
+  return false;
+}
+
+function updateStatus() {
+  const inCheck = isKingInCheck(turn);
+  const noMove = !hasAnyMove(turn);
+  if (noMove) {
+    statusEl.textContent = inCheck ? `Tướng! ${turn === 'r' ? 'Đen' : 'Đỏ'} thắng` : 'Hòa (không còn nước đi)';
+  } else {
+    statusEl.textContent = `Lượt của ${turn === 'r' ? 'Đỏ' : 'Đen'}${inCheck ? ' (Tướng!)' : ''}`;
+  }
+}
+
+function movePiece(fromR, fromC, toR, toC) {
+  const captured = board[toR][toC];
+  history.push({
+    from: { r: fromR, c: fromC },
+    to: { r: toR, c: toC },
+    piece: board[fromR][fromC],
+    captured
+  });
+  board[toR][toC] = board[fromR][fromC];
+  board[fromR][fromC] = null;
+  playSound(captured ? 'capture' : 'move');
+  turn = turn === 'r' ? 'b' : 'r';
+  selected = null;
+  updateStatus();
+  draw();
+}
+
+function undo() {
+  if (!history.length) return;
+  const last = history.pop();
+  board[last.from.r][last.from.c] = last.piece;
+  board[last.to.r][last.to.c] = last.captured;
+  turn = turn === 'r' ? 'b' : 'r';
+  selected = null;
+  updateStatus();
+  draw();
+}
+
+// ===== Audio (Web Audio API) =====
+function getAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return audioCtx;
+}
+
+function playSound(type) {
+  if (!soundOn) return;
+  const ctx = getAudio();
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  const now = ctx.currentTime;
+  if (type === 'move') {
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(280, now + 0.08);
+    gain.gain.setValueAtTime(0.15, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  } else if (type === 'capture') {
+    osc.frequency.setValueAtTime(380, now);
+    osc.frequency.exponentialRampToValueAtTime(180, now + 0.15);
+    gain.gain.setValueAtTime(0.22, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.18);
+    osc.start(now);
+    osc.stop(now + 0.18);
+  } else if (type === 'check') {
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(880, now);
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+    osc.start(now);
+    osc.stop(now + 0.3);
+  }
+}
+
+function startMusic() {
+  if (!musicOn || musicNodes.length) return;
+  const ctx = getAudio();
+  // Simple pentatonic-ish loop using oscillators
+  const notes = [262, 294, 330, 392, 440, 392, 330, 294]; // C D E G A ...
+  let t = ctx.currentTime;
+  notes.forEach((freq, i) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(0.06, t + 0.05);
+    gain.gain.linearRampToValueAtTime(0, t + 0.45);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.5);
+    musicNodes.push(osc);
+    t += 0.5;
+  });
+  // Restart loop
+  if (musicOn) setTimeout(startMusic, 4200);
+}
+
+function stopMusic() {
+  musicNodes.forEach(n => { try { n.stop(); } catch(e){} });
+  musicNodes = [];
+}
+
+// ===== Input =====
+canvas.addEventListener('click', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  const x = (e.clientX - rect.left) * scaleX;
+  const y = (e.clientY - rect.top) * scaleY;
+  const c = Math.round((x - OFFSET_X) / CELL);
+  const r = Math.round((y - OFFSET_Y) / CELL);
+  if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return;
+
+  const piece = board[r][c];
+  if (selected) {
+    const legal = getLegalMoves(selected.r, selected.c);
+    if (legal.some(m => m.r === r && m.c === c)) {
+      movePiece(selected.r, selected.c, r, c);
+      if (isKingInCheck(turn)) playSound('check');
+      return;
+    }
+  }
+  if (piece && piece[0] === turn) {
+    selected = { r, c };
+  } else {
+    selected = null;
+  }
+  draw();
+});
+
+// Touch support
+canvas.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  const touch = e.changedTouches[0];
+  const click = new MouseEvent('click', {
+    clientX: touch.clientX,
+    clientY: touch.clientY
+  });
+  canvas.dispatchEvent(click);
+}, { passive: false });
+
+// Buttons
+document.getElementById('btnNew').onclick = initBoard;
+document.getElementById('btnUndo').onclick = undo;
+document.getElementById('btnSound').onclick = function() {
+  soundOn = !soundOn;
+  this.textContent = 'Âm thanh: ' + (soundOn ? 'Bật' : 'Tắt');
+  this.classList.toggle('active', soundOn);
+  if (soundOn) playSound('move');
+};
+document.getElementById('btnMusic').onclick = function() {
+  musicOn = !musicOn;
+  this.textContent = 'Nhạc nền: ' + (musicOn ? 'Bật' : 'Tắt');
+  this.classList.toggle('active', musicOn);
+  if (musicOn) startMusic();
+  else stopMusic();
+};
+
+initBoard();
+</script>
+</body>
+</html>
